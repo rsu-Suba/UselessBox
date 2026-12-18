@@ -1,4 +1,4 @@
-// 3-22-2026
+// 2026-06-16 - V2
 #include <Arduino.h>
 
 const int PIN_LID = 3;   // Servo lid
@@ -9,36 +9,57 @@ const int PIN_R = 5, PIN_G = 2, PIN_B = 9; // RGB
 // Matrix
 const int M_DIN = 10;
 const int M_CS  = A0;
-const int M_CLK = A1;
+const int M_CLK = A3; 
 
-int all = 0;
 int mode = 1;
-bool ok = true;
-int sh = 0, eh = 70;   // Angle lid
+int sh = 70, eh = 0;   // Angle lid
 int ss = 0, es = 110;  // Angle arm
 int targetLid = 0, targetArm = 0;
 
-// LED & Matrix status
 unsigned long lastLedUpdate = 0;
 int ledStep = 0;
 
-// Face
-byte eye_normal[8] = {0x00, 0x00, 0x3C, 0x00, 0x00, 0x3C, 0x00, 0x00};
-byte eye_surprise[8] = {0x00, 0x18, 0x24, 0x24, 0x18, 0x00, 0x00, 0x00};
+int target_R = 0, target_G = 0, target_B = 0;
 
-void drawFace(byte data[]) {
+unsigned long lastLookAroundTime = 0;
+
+byte eye_normal[8]   = {0x00, 0x00, 0x00, 0x3C, 0x3C, 0x00, 0x00, 0x00}; 
+byte eye_surprise[8] = {0x00, 0x18, 0x24, 0x24, 0x18, 0x00, 0x00, 0x00}; 
+byte eye_full[8]     = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}; 
+
+byte eye_open_center[8] = {0x00, 0x00, 0x3C, 0x18, 0x18, 0x00, 0x00, 0x00}; 
+byte eye_look_left[8]   = {0x00, 0x00, 0x3C, 0x0C, 0x0C, 0x00, 0x00, 0x00}; 
+byte eye_look_right[8]  = {0x00, 0x00, 0x3C, 0x30, 0x30, 0x00, 0x00, 0x00}; 
+
+// 重いdigitalWriteをマクロ置換
+#define R_ON()  digitalWrite(PIN_R, HIGH)
+#define R_OFF() digitalWrite(PIN_R, LOW)
+#define G_ON()  digitalWrite(PIN_G, HIGH)
+#define G_OFF() digitalWrite(PIN_G, LOW)
+#define B_ON()  digitalWrite(PIN_B, HIGH)
+#define B_OFF() digitalWrite(PIN_B, LOW)
+
+void slowShiftOut(uint8_t data) {
   for (int i = 0; i < 8; i++) {
-    sendMax7219Dual(i + 1, data[i], data[i]);
+    digitalWrite(M_DIN, (data & (0x80 >> i)) ? HIGH : LOW);
+    delayMicroseconds(60); 
+    digitalWrite(M_CLK, HIGH);
+    delayMicroseconds(60); 
+    digitalWrite(M_CLK, LOW);
+    delayMicroseconds(60); 
   }
 }
 
 void sendMax7219Dual(byte reg, byte data1, byte data2) {
   digitalWrite(M_CS, LOW);
-  shiftOut(M_DIN, M_CLK, MSBFIRST, reg);   // Register 2
-  shiftOut(M_DIN, M_CLK, MSBFIRST, data2); // Data 2
-  shiftOut(M_DIN, M_CLK, MSBFIRST, reg);   // Register 1
-  shiftOut(M_DIN, M_CLK, MSBFIRST, data1); // Data 1
+  delayMicroseconds(100); 
+  slowShiftOut(reg);   
+  slowShiftOut(data2); 
+  slowShiftOut(reg);   
+  slowShiftOut(data1); 
+  delayMicroseconds(100); 
   digitalWrite(M_CS, HIGH);
+  delayMicroseconds(300); 
 }
 
 void sendMax7219All(byte reg, byte data) {
@@ -47,26 +68,30 @@ void sendMax7219All(byte reg, byte data) {
 
 void initMatrix() {
   pinMode(M_DIN, OUTPUT);
-  pinMode(M_CS, OUTPUT);
+  pinMode(M_CS,  OUTPUT);
   pinMode(M_CLK, OUTPUT);
-  
-  sendMax7219All(0x0F, 0x00); // Test mode off
-  sendMax7219All(0x09, 0x00); // No decode
-  sendMax7219All(0x0B, 0x07); // Scan
-  sendMax7219All(0x0A, 0x03); // Brightness (0x00-0x0F)
-  sendMax7219All(0x0C, 0x01);
-  
-  clearMatrix();
+  digitalWrite(M_CS, HIGH);
+  delay(500);
 }
 
-void clearMatrix() {
-  for(int i=1; i<=8; i++) sendMax7219All(i, 0x00);
+void wakeMatrix() {
+  sendMax7219All(0x0F, 0x00); 
+  sendMax7219All(0x09, 0x00); 
+  sendMax7219All(0x0B, 0x07); 
+  sendMax7219All(0x0A, 0x00); 
+  sendMax7219All(0x0C, 0x01); 
+}
+
+void drawFace(byte data[]) {
+  for (int i = 0; i < 8; i++) {
+    sendMax7219Dual(i + 1, data[i], data[i]);
+  }
 }
 
 void s(int red, int green, int blue) {
-  digitalWrite(PIN_R, red > 0 ? HIGH : LOW);
-  digitalWrite(PIN_G, green > 0 ? HIGH : LOW);
-  digitalWrite(PIN_B, blue > 0 ? HIGH : LOW);
+  target_R = red;
+  target_G = green;
+  target_B = blue;
 }
 
 void updateRGB() {
@@ -88,8 +113,29 @@ void waitMs(int ms) {
   unsigned long start = millis();
   while (millis() - start < (unsigned long)ms) {
     updateRGB();
-    int pulseLid = map(targetLid, 0, 180, 500, 2500);
-    int pulseArm = map(targetArm, 0, 180, 500, 2500);
+    
+    int pulseLid = (targetLid * 11) + 500;
+    int pulseArm = (targetArm * 11) + 500;
+    
+    if (target_R) R_ON();
+    if (target_G) G_ON();
+    if (target_B) B_ON();
+
+    digitalWrite(PIN_LID, HIGH); delayMicroseconds(pulseLid); digitalWrite(PIN_LID, LOW);
+    digitalWrite(PIN_ARM, HIGH); delayMicroseconds(pulseArm); digitalWrite(PIN_ARM, LOW);
+    
+    R_OFF(); G_OFF(); B_OFF();
+
+    int remaining = 20000 - pulseLid - pulseArm;
+    if (remaining > 0) delayMicroseconds(remaining);
+  }
+}
+
+void servoWaitOnly(int ms) {
+  unsigned long start = millis();
+  while (millis() - start < (unsigned long)ms) {
+    int pulseLid = (targetLid * 11) + 500;
+    int pulseArm = (targetArm * 11) + 500;
     digitalWrite(PIN_LID, HIGH); delayMicroseconds(pulseLid); digitalWrite(PIN_LID, LOW);
     digitalWrite(PIN_ARM, HIGH); delayMicroseconds(pulseArm); digitalWrite(PIN_ARM, LOW);
     int remaining = 20000 - pulseLid - pulseArm;
@@ -97,18 +143,18 @@ void waitMs(int ms) {
   }
 }
 
+void lookAround() {
+  drawFace(eye_open_center); servoWaitOnly(400);
+  drawFace(eye_look_left);   servoWaitOnly(500);
+  drawFace(eye_look_right);  servoWaitOnly(500);
+  drawFace(eye_open_center); servoWaitOnly(300);
+  drawFace(eye_normal);
+}
+
 void moveLid(int angle) { targetLid = angle; }
 void moveArm(int angle) { targetArm = angle; }
 
-void v1() {
-  s(0, 255, 0);
-  moveLid(eh);
-  waitMs(300);
-  moveArm(es);
-  waitMs(300);
-}
-
-void v2() {
+void runReaction() {
   if (mode == 1) {
     moveLid(eh); waitMs(500); moveArm(es); waitMs(500); moveLid(sh); waitMs(500); moveArm(ss);
   } else if (mode == 2) {
@@ -136,12 +182,6 @@ void v2() {
   mode = (mode >= 10) ? 1 : mode + 1;
 }
 
-void v3() {
-  s(0, 0, 255);
-  moveArm(es);
-  waitMs(100);
-}
-
 void setup() {
   pinMode(PIN_LID, OUTPUT);
   pinMode(PIN_ARM, OUTPUT);
@@ -151,46 +191,60 @@ void setup() {
   pinMode(PIN_B,   OUTPUT);
   
   initMatrix();
-  clearMatrix();
+  wakeMatrix(); 
+  delay(10); 
+  
+  drawFace(eye_full);
 
   targetLid = sh;
   targetArm = ss;
-  s(255, 255, 255);
-  waitMs(500);
-  s(0, 0, 0);
 
-  for(int i=1; i<=8; i++) {
-    sendMax7219All(i, 0xFF);
+  // 起動時の白点灯
+  unsigned long start = millis();
+  while (millis() - start < 1000) {
+    int pulseLid = (targetLid * 11) + 500;
+    int pulseArm = (targetArm * 11) + 500;
+    R_ON(); G_ON(); B_ON();
+    digitalWrite(PIN_LID, HIGH); delayMicroseconds(pulseLid); digitalWrite(PIN_LID, LOW);
+    digitalWrite(PIN_ARM, HIGH); delayMicroseconds(pulseArm); digitalWrite(PIN_ARM, LOW);
+    R_OFF(); G_OFF(); B_OFF();
+    int remaining = 20000 - pulseLid - pulseArm;
+    if (remaining > 0) delayMicroseconds(remaining);
   }
+
+  s(0, 0, 0);
+  wakeMatrix();
+  delay(10);
+  drawFace(eye_normal);
+  
+  lastLookAroundTime = millis(); // タイマーリセット
 }
 
 void loop() {
-  updateRGB();
-
-  if (digitalRead(PIN_SW) == HIGH) {
-    ok = true;
+  if (digitalRead(PIN_SW) == LOW) { 
+    s(0, 0, 0); 
     drawFace(eye_normal);
+    
     moveLid(sh);
     moveArm(ss);
     
-    int pulseLid = map(targetLid, 0, 180, 500, 2500);
-    int pulseArm = map(targetArm, 0, 180, 500, 2500);
+    int pulseLid = (targetLid * 11) + 500;
+    int pulseArm = (targetArm * 11) + 500;
     
-    digitalWrite(PIN_LID, HIGH);
-    delayMicroseconds(pulseLid);
-    digitalWrite(PIN_LID, LOW);
-    digitalWrite(PIN_ARM, HIGH);
-    delayMicroseconds(pulseArm);
-    digitalWrite(PIN_ARM, LOW);
+    digitalWrite(PIN_LID, HIGH); delayMicroseconds(pulseLid); digitalWrite(PIN_LID, LOW);
+    digitalWrite(PIN_ARM, HIGH); delayMicroseconds(pulseArm); digitalWrite(PIN_ARM, LOW);
     delayMicroseconds(15000); 
-  } else {
-    if (ok) {
-      ok = false;
-      drawFace(eye_surprise);
-      all = (all >= 180) ? 0 : all + 1;
+
+    if (millis() - lastLookAroundTime >= 7500) {
+      lookAround();
+      lastLookAroundTime = millis(); // 発動後に時間をリセット
     }
-    if (all < 30) v1();
-    else if (all < 80) v2();
-    else v3();
+  } else {
+    wakeMatrix();  
+    delay(10);     
+    drawFace(eye_surprise);
+    runReaction();
+    // リアクション終了直後にキョロキョロがすぐ出ないよう、タイマーをリセットしておく
+    lastLookAroundTime = millis(); 
   }
 }

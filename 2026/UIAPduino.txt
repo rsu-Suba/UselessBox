@@ -1,0 +1,4 @@
+// void steup()
+  if (FLASH->STATR & (1<<14)) NVIC_SystemReset();
+  SystemReset_StartMode(Start_Mode_BOOT);
+  pinMode(PD4, OUTPUT);
