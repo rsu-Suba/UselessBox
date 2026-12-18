@@ -1,0 +1,33 @@
+Servo
+S1 - GND : 3.6V : 3
+S2 - GND : 3.6V : 7
+
+RGB LED
+R : 2
+GND : GND
+G : 5
+B : 9
+
+Tilt Sensor
+A2 : GND
+
+Toggle Switch
+8 : GND
+
+Capacitor
+100uF1 - 5V : GND
+470uF2 - 3.6V : GND
+0.1uF - 5V : GND
+0.01uF - 3.6V : GND
+
+Dot Matrix
+CLK : A1
+CS : A0
+DIN : 10
+GND : GND
+VCC : 5V
+
+DC-DC
+IN : 3.6V
+GND : GND
+OUT : 5V
